@@ -8,6 +8,8 @@ import streamlit as st
 
 st.set_page_config(page_title="Steady Flow Simulator", page_icon="🌬️", layout="wide")
 
+
+# Constants and configurations
 BG_COLOR = "#DDDDDD"
 TEXT_COLOR = "#222222"
 GASES = {
@@ -50,13 +52,13 @@ MULTIPLE_CONTROLS = {
 }
 STAGE_DEFAULTS = ((150, 0.08), (100, 0.06), (100, 0.05))
 
-
+# Generates random value
 def random_value(control):
     _, minimum, maximum, _, step = control
     steps = round((maximum - minimum) / step)
     return round(minimum + random.randint(0, steps) * step, 6)
 
-
+# Calculates the physics of the mission based on the provided parameters
 def mission_physics(gas, T1_C, P1_kPa, V1, A1, P2_kPa, A2, q_kJ):
     gas_constant, heat_capacity = GASES[gas]
     T1 = T1_C + 273.15
@@ -86,7 +88,7 @@ def mission_physics(gas, T1_C, P1_kPa, V1, A1, P2_kPa, A2, q_kJ):
     V2 = mass_flow / (density2 * A2)
     return T1, P1, V1, T2, P2, V2, A1, A2
 
-
+# Checks the realism of the mission parameters
 def check_realism(gas, T1, P1, V1, T2, P2, V2, A1, A2):
     warnings = []
     gas_constant, heat_capacity = GASES[gas]
@@ -176,7 +178,7 @@ def check_realism(gas, T1, P1, V1, T2, P2, V2, A1, A2):
 
     return warnings
 
-
+# Calculates the single-stage flow based on the provided gas and inputs
 def calculate_single(gas, inputs):
     state = mission_physics(
         gas,
@@ -213,7 +215,7 @@ def calculate_single(gas, inputs):
         "warnings": check_realism(gas, T1, P1, V1, T2, P2, V2, A1, A2),
     }
 
-
+# Calculates one stage of a multi-stage flow based on the provided gas and inputs
 def solve_stage(gas, T1, P1, V1, A1, P2, A2, heat):
     gas_constant, heat_capacity = GASES[gas]
     density1 = P1 / (gas_constant * T1)
@@ -233,7 +235,7 @@ def solve_stage(gas, T1, P1, V1, A1, P2, A2, heat):
     V2 = mass_flow / (density2 * A2)
     return T2, P2, V2, A2, mass_flow
 
-
+# Calculates the multi-stage flow based on the provided gas and inputs
 def calculate_multiple(gas, inlet_inputs, stage_inputs):
     gas_constant, _ = GASES[gas]
     T1 = inlet_inputs["T1"] + 273.15
@@ -292,7 +294,7 @@ def calculate_multiple(gas, inlet_inputs, stage_inputs):
         "warnings": warnings,
     }, None
 
-
+# Generates a random mission with specific constraints
 def create_mission(current_gas=None, current_inputs=None):
     for _ in range(2000):
         gas = random.choice(list(GASES))
@@ -348,7 +350,7 @@ def create_mission(current_gas=None, current_inputs=None):
         }
     return None
 
-
+# Interpolates a color based on the temperature for visualization purposes
 def interpolate_color(temp):
     fraction = max(0, min(1, temp / 500))
     red = int(255 * fraction)
@@ -356,14 +358,14 @@ def interpolate_color(temp):
     blue = int(255 * (1 - fraction))
     return f"#{red:02x}{green:02x}{blue:02x}"
 
-
+# Calculates the particle rate based on pressure, temperature, area, and velocity
 def particle_rate(pressure, temperature, area, velocity):
     molecules_per_second = (
         pressure / (BOLTZMANN_CONSTANT * temperature) * area * velocity
     )
     return molecules_per_second / MOLECULES_PER_PARTICLE
 
-
+# Generates an HTML representation of the animated flow visualization
 def animated_flow_html(svg, profiles, dots_per_second):
     profiles_json = json.dumps(profiles)
     rate_json = json.dumps(max(0, dots_per_second))
@@ -448,13 +450,13 @@ def animated_flow_html(svg, profiles, dots_per_second):
     </html>
     """
 
-
+# Displays the animated flow visualization in a Streamlit iframe
 def show_animated_flow(svg, profiles, dots_per_second, height):
     html = animated_flow_html(svg, profiles, dots_per_second)
     encoded_html = base64.b64encode(html.encode("utf-8")).decode("ascii")
     st.iframe(f"data:text/html;base64,{encoded_html}", height=height)
 
-
+# Generates an SVG representation of a single-stage flow visualization
 def single_flow_svg(result):
     x1, x2, cy = 90, 610, 205
     r1 = max(18, math.sqrt(result["A1"] / math.pi) * 180)
@@ -504,7 +506,7 @@ def single_flow_svg(result):
     </svg>
     """
 
-
+# Generates an SVG representation of a multi-stage flow visualization
 def multiple_flow_svg(result):
     x_positions = (80, 260, 440, 620)
     center_y = 205
@@ -582,14 +584,14 @@ def multiple_flow_svg(result):
     </svg>
     """
 
-
+# Displays warnings in the Streamlit app
 def show_warnings(warnings):
     if warnings:
         st.warning("\n\n".join(f"⚠️ {warning}" for warning in warnings))
     else:
         st.success("✓ No realism warnings detected.")
 
-
+# Main App
 st.title("Alan's Spectacular Steady State Steady Flow Systems")
 st.caption("Ideal-gas steady-flow simulator")
 mode = st.sidebar.radio(
@@ -598,6 +600,7 @@ mode = st.sidebar.radio(
     key="mode",
 )
 
+# Initialize session state variables
 for key, control in SINGLE_CONTROLS.items():
     st.session_state.setdefault(f"single_{key}", control[3])
 st.session_state.setdefault("single_gas", "Air")
@@ -612,6 +615,7 @@ st.session_state.setdefault("mission_score", 0)
 st.session_state.setdefault("mission", None)
 st.session_state.setdefault("mission_notice", "")
 
+# Draws the sidebar controls and handles the logic for Free Play and Mission Mode
 if mode in ("Free Play", "Mission Mode"):
     if st.sidebar.button("🎲 Randomize inputs", key="randomize_single"):
         for key, control in SINGLE_CONTROLS.items():
@@ -737,6 +741,8 @@ if mode in ("Free Play", "Mission Mode"):
             ),
             height=470,
         )
+
+# Draws the sidebar controls and handles the logic for Multiple Mode
 else:
     if st.sidebar.button("🎲 Randomize inputs", key="randomize_multiple"):
         for key, control in MULTIPLE_CONTROLS.items():
