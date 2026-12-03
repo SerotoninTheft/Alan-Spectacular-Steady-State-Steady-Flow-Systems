@@ -385,7 +385,7 @@ def animated_flow_html(svg, profiles, dots_per_second):
         const particles = [];
         let lastFrame = performance.now();
         let spawnAccumulator = 0;
-        const maxParticles = 2000;
+        const maxParticles = 5000;
         const firstX = profiles[0].x1;
         const lastX = profiles[profiles.length - 1].x2;
         const centerY = 205;
