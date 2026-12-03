@@ -1,1589 +1,635 @@
-import random
-import time
-
-import tkinter as tk
-from tkinter import ttk
 import math
+import random
 
-  
-BG_COLOR = "#DDDDDD"       # Main background
-TEXT_COLOR = "#222222"     # All text
-
-
-mainMenu = True
-gameMode = 0
-# 1 = free-play, 2 = mission mode, 3 = multiple mode
+import streamlit as st
 
 
+st.set_page_config(page_title="Steady Flow Simulator", page_icon="🌬️", layout="wide")
 
-score = 0
-current_mission = None
-mission_complete = False
-
-# Tolerances for missions
-MISSION_TEMP_TOL = 5 
-MISSION_VELOCITY_TOL = 5 
-MISSION_INPUT_TOL = 5.0
-MISSION_AREA_TOL = 0.05 
-
-
-# Gas properties
-gases = {
+BG_COLOR = "#DDDDDD"
+TEXT_COLOR = "#222222"
+GASES = {
     "Air": (287.0, 1005.0),
     "Nitrogen": (296.8, 1040.0),
     "Oxygen": (259.8, 918.0),
     "Hydrogen": (4124.0, 14300.0),
     "Helium": (2077.0, 5193.0),
-    "Carbon Dioxide": (188.9, 844.0)
+    "Carbon Dioxide": (188.9, 844.0),
 }
-
-# More gas properties
-gas_reference = {
+GAS_REFERENCE = {
     "Air": (132.5, 3786, 59.8, 5.3, 78.8, 59.0),
     "Nitrogen": (126.2, 3396, 63.15, 12.5, 77.36, 63.15),
     "Oxygen": (154.6, 5043, 54.36, 0.146, 90.19, 54.36),
     "Hydrogen": (33.15, 1296, 13.8, 7.04, 20.28, 14.0),
     "Helium": (5.20, 227, 2.18, 5.0, 4.22, None),
-    "Carbon Dioxide": (304.13, 7377, 216.59, 517.95, 194.65, 216.59)
+    "Carbon Dioxide": (304.13, 7377, 216.59, 517.95, 194.65, 216.59),
 }
+MISSION_TEMP_TOL = 5
+MISSION_VELOCITY_TOL = 5
+MISSION_INPUT_TOL = 5.0
+MISSION_AREA_TOL = 0.05
 
-k_B = 1.380649e-23
-
-# Molecules represented by one dot
-MOLECULES_PER_DOT = 1e25
-
-def randomize_inputs():
-    sliders = [
-        temp_slider,
-        pressure_slider,
-        speed_slider,
-        area_slider,
-        out_pressure_slider,
-        out_area_slider,
-        heat_slider
-    ]
-
-    for slider in sliders:
-        minimum = float(slider.cget("from"))
-        maximum = float(slider.cget("to"))
-        resolution = float(slider.cget("resolution"))
-
-        steps = round((maximum - minimum) / resolution)
-        value = minimum + random.randint(0, steps) * resolution
-
-        slider.set(value)
-    
-    gas_choice.set(random.choice(list(gases.keys())))
-    calculate()
+SINGLE_CONTROLS = {
+    "T1": ("Inlet temperature (°C)", 0, 500, 25, 1),
+    "P1": ("Inlet pressure (kPa)", 50, 1000, 200, 1),
+    "V1": ("Inlet velocity (m/s)", 0, 200, 20, 1),
+    "A1": ("Inlet area (m²)", 0.01, 1.0, 0.1, 0.01),
+    "P2": ("Outlet pressure (kPa)", 10, 1000, 100, 1),
+    "A2": ("Outlet area (m²)", 0.01, 1.0, 0.05, 0.01),
+    "q": ("Heat transfer (kJ/kg)", -500, 500, 0, 1),
+}
+MULTIPLE_CONTROLS = {
+    "T1": ("Inlet temperature (°C)", 0, 500, 25, 1),
+    "P1": ("Inlet pressure (kPa)", 50, 1000, 200, 1),
+    "V1": ("Inlet velocity (m/s)", 0, 200, 20, 1),
+    "A1": ("Inlet area (m²)", 0.01, 1.0, 0.1, 0.01),
+}
+STAGE_DEFAULTS = ((150, 0.08), (100, 0.06), (100, 0.05))
 
 
-def display_mission():
-    if current_mission is None:
-        return
+def random_value(control):
+    _, minimum, maximum, _, step = control
+    steps = round((maximum - minimum) / step)
+    return round(minimum + random.randint(0, steps) * step, 6)
 
-    m = current_mission
-    tolerance = MISSION_INPUT_TOL
-
-    if m["fixed_name"] in ("Inlet area", "Outlet area"):
-        tolerance = MISSION_AREA_TOL
-    mission_label.config(
-        text=(
-            f"Gas: {m['gas']}\n"
-            f"Reach outlet temperature: "
-            f"{m['temperature']:.1f} °C "
-            f"(±{MISSION_TEMP_TOL:g} °C)\n"
-            f"Reach outlet velocity: "
-            f"{m['velocity']:.1f} m/s "
-            f"(±{MISSION_VELOCITY_TOL:g} m/s)\n"
-            f"Keep {m['fixed_name']} at "
-            f"{m['fixed_value']:.2f} "
-            f"(±{tolerance:g})\n\n"
-            f"Move input sliders to achieve the requirements without warnings to score!"
-        )
-    )
-
-    score_label.config(text=f"Score: {score}")
-
-def check_mission(T2, V2, warnings):
-    global score
-
-    if gameMode != 2 or current_mission is None:
-        return
-
-    if warnings:
-        return
-
-    m = current_mission
-
-    correct_gas = gas_choice.get() == m["gas"]
-
-    correct_temp = (
-        abs((T2 - 273.15) - m["temperature"])
-        <= MISSION_TEMP_TOL
-    )
-
-    correct_velocity = (
-        abs(V2 - m["velocity"])
-        <= MISSION_VELOCITY_TOL
-    )
-    
-    slider = mission_sliders[m["fixed_name"]]
-    resolution = float(slider.cget("resolution"))
-
-    tolerance = MISSION_INPUT_TOL
-
-    if m["fixed_name"] in ("Inlet area", "Outlet area"):
-        tolerance = MISSION_AREA_TOL
-
-    correct_fixed = (
-        abs(slider.get() - m["fixed_value"])
-        <= max(tolerance, resolution / 2)
-    )
-
-    if not all((
-        correct_gas,
-        correct_temp,
-        correct_velocity,
-        correct_fixed
-    )):
-        return
-    score += 1
-
-    mission_status.config(
-        text=f"🎉 Mission complete! Score: {score}"
-    )
-
-    generate_mission()
-
-
-def show_error(message):
-    canvas.delete("cone")
-    canvas.delete("particle")
-    canvas.delete("error")
-
-    particles.clear()
-
-    canvas.create_text(
-        310, 220,
-        text=message,
-        fill="red",
-        font=("Arial", 16, "bold"),
-        justify="center",
-        width=500,
-        tags="error"
-    )
-
-def update_warnings(warnings):
-    if not warnings:
-        warning_label.config(
-            text="✓ No realism warnings detected.",
-            fg="green"
-        )
-        return
-
-    message = "\n\n".join(
-        f"⚠ {warning}" for warning in warnings
-    )
-
-    warning_label.config(
-        text=message,
-        fg="#b45309"
-    )
-
-
-def generate_mission():
-    global current_mission
-
-    sliders = {
-        "T1": temp_slider,
-        "P1": pressure_slider,
-        "V1": speed_slider,
-        "A1": area_slider,
-        "P2": out_pressure_slider,
-        "A2": out_area_slider,
-        "q": heat_slider
-    }
-
-    for attempt in range(2000):
-        gas = random.choice(list(gases))
-        values = {
-            key: random_slider_value(slider)
-            for key, slider in sliders.items()
-        }
-
-        state = mission_physics(
-            gas,
-            values["T1"], values["P1"],
-            values["V1"], values["A1"],
-            values["P2"], values["A2"],
-            values["q"]
-        )
-
-        if state is None:
-            continue
-
-        T1, P1, V1, T2, P2, V2, A1, A2 = state
-        if V2 > 120:
-            continue
-        if check_realism(gas, T1, P1, V1, T2, P2, V2, A1, A2):
-            continue
-
-        # Avoid generating a mission already solved by current settings
-        current_T2 = None
-        if gas_choice.get() == gas:
-            current_state = mission_physics(
-                gas,
-                temp_slider.get(),
-                pressure_slider.get(),
-                speed_slider.get(),
-                area_slider.get(),
-                out_pressure_slider.get(),
-                out_area_slider.get(),
-                heat_slider.get()
-            )
-            if current_state is not None:
-                current_T2 = current_state[3] - 273.15
-
-        if current_T2 is not None:
-            same_temp = abs(current_T2 - (T2 - 273.15)) <= MISSION_TEMP_TOL
-            same_velocity = abs(
-                current_state[5] - V2
-            ) <= MISSION_VELOCITY_TOL
-
-            if same_temp and same_velocity:
-                continue
-
-        fixed_name = random.choice(list(mission_sliders))
-        fixed_slider = mission_sliders[fixed_name]
-
-        fixed_key = next(
-            key for key, slider in sliders.items()
-            if slider is fixed_slider
-        )
-
-        current_mission = {
-            "gas": gas,
-            "temperature": T2 - 273.15,
-            "velocity": V2,
-            "fixed_name": fixed_name,
-            "fixed_key": fixed_key,
-            "fixed_value": values[fixed_key],
-            "solution": values
-        }
-
-        display_mission()
-        return
-
-    current_mission = None
-    mission_label.config(
-        text="Could not generate a warning-free mission.\nTry expanding the slider ranges."
-    )
 
 def mission_physics(gas, T1_C, P1_kPa, V1, A1, P2_kPa, A2, q_kJ):
-    R, cp = gases[gas]
-
+    gas_constant, heat_capacity = GASES[gas]
     T1 = T1_C + 273.15
     P1 = P1_kPa * 1000
     P2 = P2_kPa * 1000
-    q = q_kJ * 1000
+    heat = q_kJ * 1000
 
-    if min(T1, P1, P2, A1, A2) <= 0 or V1 <= 0:
+    if min(T1, P1, P2, A1, A2) <= 0 or V1 < 0:
         return None
 
-    rho1 = P1 / (R * T1)
-    mdot = rho1 * A1 * V1
-
-    k = mdot * R / (P2 * A2)
+    density1 = P1 / (gas_constant * T1)
+    mass_flow = density1 * A1 * V1
+    k = mass_flow * gas_constant / (P2 * A2)
     a = 0.5 * k**2
-    b = cp
-    c = -cp*T1 - 0.5*V1**2 - q
-
-    discriminant = b*b - 4*a*c
+    b = heat_capacity
+    c = -heat_capacity * T1 - 0.5 * V1**2 - heat
+    discriminant = b**2 - 4 * a * c
 
     if discriminant < 0:
         return None
 
-    T2 = (-2*c) / (b + math.sqrt(discriminant))
-
+    T2 = (-2 * c) / (b + math.sqrt(discriminant))
     if T2 <= 0:
         return None
 
-    rho2 = P2 / (R*T2)
-    V2 = mdot / (rho2*A2)
-
+    density2 = P2 / (gas_constant * T2)
+    V2 = mass_flow / (density2 * A2)
     return T1, P1, V1, T2, P2, V2, A1, A2
-
-
-def random_slider_value(slider):
-    minimum = float(slider.cget("from"))
-    maximum = float(slider.cget("to"))
-    step = float(slider.cget("resolution"))
-
-    steps = int((maximum - minimum) / step)
-    return round(minimum + random.randint(0, steps) * step, 6)
-
 
 
 def check_realism(gas, T1, P1, V1, T2, P2, V2, A1, A2):
     warnings = []
+    gas_constant, heat_capacity = GASES[gas]
+    Tc, Pc, Tt, Pt, _, _ = GAS_REFERENCE[gas]
 
-    R, cp = gases[gas]
-    Tc, Pc, Tt, Pt, Tb, Tm = gas_reference[gas]
-
-    # Phase change screening
-    for name, T, P in [("Inlet", T1, P1), ("Outlet", T2, P2)]:
-        if T <= 0:
+    for name, temperature, pressure in (
+        ("Inlet", T1, P1),
+        ("Outlet", T2, P2),
+    ):
+        if temperature <= 0:
             warnings.append(f"{name}: Invalid absolute temperature.")
             continue
-
-        # Approximate saturation curve for pure gases
         if gas == "Air":
-            if T < 90:
+            if temperature < 90:
                 warnings.append(
                     f"{name}: Air may partially condense or freeze. "
                     "Mixture phase behavior is not modeled."
                 )
-
         elif gas == "Helium":
-            if T < Tc and P < Pc:
+            if temperature < Tc and pressure < Pc:
                 warnings.append(
                     f"{name}: Helium may be in a liquid-vapor region. "
                     "A helium-specific phase model is needed."
                 )
-
-        elif T < Tt:
+        elif temperature < Tt:
             warnings.append(
                 f"{name}: Temperature is below the triple point. "
                 "Solid formation or sublimation may be relevant."
             )
-
-        elif T < Tc:
-            # Estimate saturation pressure using a fitted Clausius-Clapeyron relation between triple and critical reference points
-            slope = (
-                math.log(Pc / Pt) /
-                (1 / Tt - 1 / Tc)
+        elif temperature < Tc:
+            slope = math.log(Pc / Pt) / (1 / Tt - 1 / Tc)
+            saturation_pressure = Pt * math.exp(
+                slope * (1 / Tt - 1 / temperature)
             )
-
-            Psat = Pt * math.exp(
-                slope * (1 / Tt - 1 / T)
-            )
-
-            if P > Psat:
+            if pressure > saturation_pressure:
                 warnings.append(
                     f"{name}: Possible condensation. "
-                    f"P = {P/1000:.1f} kPa, "
-                    f"estimated Psat = {Psat/1000:.1f} kPa."
+                    f"P = {pressure / 1000:.1f} kPa, estimated Psat = "
+                    f"{saturation_pressure / 1000:.1f} kPa."
                 )
 
-    # Mach number
-    gamma = cp / (cp - R)
-
-    a1 = math.sqrt(gamma * R * T1)
-    a2 = math.sqrt(gamma * R * T2)
-
-    M1 = abs(V1) / a1
-    M2 = abs(V2) / a2
-
-    for name, M in [("Inlet", M1), ("Outlet", M2)]:
-        if M >= 1:
+    gamma = heat_capacity / (heat_capacity - gas_constant)
+    sound_speed1 = math.sqrt(gamma * gas_constant * T1)
+    sound_speed2 = math.sqrt(gamma * gas_constant * T2)
+    for name, mach in (
+        ("Inlet", abs(V1) / sound_speed1),
+        ("Outlet", abs(V2) / sound_speed2),
+    ):
+        if mach >= 1:
             warnings.append(
-                f"{name}: Sonic/supersonic flow "
-                f"(Mach {M:.2f}). Choking may occur."
+                f"{name}: Sonic/supersonic flow (Mach {mach:.2f}). "
+                "Choking may occur."
             )
-        elif M >= 0.8:
+        elif mach >= 0.8:
             warnings.append(
-                f"{name}: High subsonic flow "
-                f"(Mach {M:.2f}). Compressibility is important."
+                f"{name}: High subsonic flow (Mach {mach:.2f}). "
+                "Compressibility is important."
             )
 
-    # Ideal-gas approximation
-    for name, T, P in [("Inlet", T1, P1), ("Outlet", T2, P2)]:
-        Tr = T / Tc
-        Pr = P / (Pc * 1000)
-
-        if Tr < 1.2 and Pr > 0.1:
+    for name, temperature, pressure in (
+        ("Inlet", T1, P1),
+        ("Outlet", T2, P2),
+    ):
+        reduced_temperature = temperature / Tc
+        reduced_pressure = pressure / (Pc * 1000)
+        if reduced_temperature < 1.2 and reduced_pressure > 0.1:
             warnings.append(
                 f"{name}: Near critical conditions "
-                f"(Tr={Tr:.2f}, Pr={Pr:.2f}). "
+                f"(Tr={reduced_temperature:.2f}, Pr={reduced_pressure:.2f}). "
                 "Ideal-gas behavior may be inaccurate."
             )
-        elif Pr > 0.5:
+        elif reduced_pressure > 0.5:
             warnings.append(
                 f"{name}: Elevated reduced pressure "
-                f"(Pr={Pr:.2f}). Consider real-gas properties."
+                f"(Pr={reduced_pressure:.2f}). Consider real-gas properties."
             )
 
-    # Diffuser flow separation
     if A2 > A1:
         r1 = math.sqrt(A1 / math.pi)
         r2 = math.sqrt(A2 / math.pi)
-
-        # cone length (meters)
-        cone_length = 1.0
-
-        half_angle = math.degrees(
-            math.atan((r2 - r1) / cone_length)
-        )
-
+        half_angle = math.degrees(math.atan((r2 - r1) / 1.0))
         if half_angle > 7:
             warnings.append(
-                f"Diffuser: Expansion half-angle "
-                f"{half_angle:.1f}°. Flow separation risk "
-                "may be elevated."
+                f"Diffuser: Expansion half-angle {half_angle:.1f}°. "
+                "Flow separation risk may be elevated."
             )
 
     return warnings
 
-def calculate(value=None):
-    R, cp = gases[gas_choice.get()]
 
-    # Inlet conditions
-    T1 = temp_slider.get() + 273.15
-    P1 = pressure_slider.get() * 1000
-    V1 = speed_slider.get()
-    A1 = area_slider.get()
-
-    # Outlet settings
-    P2 = out_pressure_slider.get() * 1000
-    A2 = out_area_slider.get()
-
-    # Heat added or removed
-    q = heat_slider.get() * 1000
-
-    # Inlet density and mass flow
-    rho1 = P1 / (R * T1)
-    mdot = rho1 * A1 * V1
-
-    # Molecular number density (molecules/m³)
-    n1 = P1 / (k_B * T1)
-
-    # Number of molecules entering per second
-    molecules_per_second = n1 * A1 * V1
-
-    # Convert molecular flow into visible dots per second
-    dots_per_second = molecules_per_second / MOLECULES_PER_DOT
-
-    # Continuity and energy equation:
-    # V2 = mdot * R * T2 / (P2 * A2)
-    # cp*(T2-T1) + (V2²-V1²)/2 = q
-
-    k = mdot * R / (P2 * A2)
-    a = 0.5 * k**2
-    b = cp
-    c = -cp*T1 - 0.5*V1**2 - q
-
-    # Solve quadratic for actual outlet temperature
-    discriminant = b**2 - 4*a*c
-
-    if discriminant < 0:
-        result.config(
-            text="Invalid conditions: No real outlet temperature solution."
-        )
-        
-        show_error("INVALID FLOW CONDITIONS\nNo real outlet temperature solution.")
-
-        flow_state["V1"] = 0
-        flow_state["V2"] = 0
-
-        canvas.delete("particle")
-        particles.clear()
-        canvas.delete("cone")
-        update_warnings([
-            "Cannot evaluate realism: invalid outlet state."
-        ])
-        return
-
-    T2 = (-2*c) / (b + math.sqrt(discriminant))
-
-    if T2 <= 0:
-        result.config(
-            text="Invalid conditions: Outlet temperature below absolute zero."
-        )
-
-        show_error("INVALID FLOW CONDITIONS\nOutlet temperature below absolute zero.")
-
-        flow_state["V1"] = 0
-        flow_state["V2"] = 0
-
-        canvas.delete("particle")
-        particles.clear()
-        canvas.delete("cone")
-        update_warnings([
-            "Cannot evaluate realism: invalid outlet state."
-        ])
-        return
-
-    rho2 = P2 / (R * T2)
-    V2 = mdot / (rho2 * A2)
-    n2 = P2 / (k_B * T2)
-
-    warnings = check_realism(
-        gas_choice.get(),
-        T1, P1, V1,
-        T2, P2, V2,
-        A1, A2
+def calculate_single(gas, inputs):
+    state = mission_physics(
+        gas,
+        inputs["T1"],
+        inputs["P1"],
+        inputs["V1"],
+        inputs["A1"],
+        inputs["P2"],
+        inputs["A2"],
+        inputs["q"],
     )
+    if state is None:
+        return None
 
-    update_warnings(warnings)
-    if gameMode == 2:
-        check_mission(T2, V2, warnings)
-    result.config(text=(
-        f"Gas: {gas_choice.get()}\n"
-        f"Mass Flow: {mdot:.3f} kg/s\n"
-        f"Inlet Density: {rho1:.3f} kg/m³\n"
-        f"Outlet Density: {rho2:.3f} kg/m³\n\n"
-        f"Outlet Temp: {T2-273.15:.2f} °C\n"
-        f"Outlet Velocity: {V2:.2f} m/s\n\n"
-        f"Applied Heat: {q/1000:.2f} kJ/kg\n"
-        f"Total Heat Rate: {mdot*q/1000:.2f} kW"
-    ))
-
-    flow_state.update({
-        "multiple": False,
-        "segments": [],
-        "A1": A1,
-        "A2": A2,
+    T1, P1, V1, T2, P2, V2, A1, A2 = state
+    gas_constant, _ = GASES[gas]
+    density1 = P1 / (gas_constant * T1)
+    density2 = P2 / (gas_constant * T2)
+    mass_flow = density1 * A1 * V1
+    return {
+        "gas": gas,
+        "T1": T1,
+        "P1": P1,
         "V1": V1,
+        "A1": A1,
+        "T2": T2,
+        "P2": P2,
         "V2": V2,
-        "dots_per_second": dots_per_second
-    })
+        "A2": A2,
+        "density1": density1,
+        "density2": density2,
+        "mass_flow": mass_flow,
+        "q": inputs["q"] * 1000,
+        "warnings": check_realism(gas, T1, P1, V1, T2, P2, V2, A1, A2),
+    }
 
-    draw_cone(A1, A2, V1, V2, q, T1, T2)
 
-
-def solve_stage(gas, T1, P1, V1, A1, P2, A2, q):
-    R, cp = gases[gas]
-    rho1 = P1 / (R * T1)
-    mdot = rho1 * A1 * V1
-
-    k = mdot * R / (P2 * A2)
+def solve_stage(gas, T1, P1, V1, A1, P2, A2, heat):
+    gas_constant, heat_capacity = GASES[gas]
+    density1 = P1 / (gas_constant * T1)
+    mass_flow = density1 * A1 * V1
+    k = mass_flow * gas_constant / (P2 * A2)
     a = 0.5 * k**2
-    b = cp
-    c = -cp*T1 - 0.5*V1**2 - q
-    discriminant = b**2 - 4*a*c
+    b = heat_capacity
+    c = -heat_capacity * T1 - 0.5 * V1**2 - heat
+    discriminant = b**2 - 4 * a * c
 
     if discriminant < 0:
         return None
-
-    T2 = (-2*c) / (b + math.sqrt(discriminant))
+    T2 = (-2 * c) / (b + math.sqrt(discriminant))
     if T2 <= 0:
         return None
+    density2 = P2 / (gas_constant * T2)
+    V2 = mass_flow / (density2 * A2)
+    return T2, P2, V2, A2, mass_flow
 
-    rho2 = P2 / (R * T2)
-    V2 = mdot / (rho2 * A2)
-    return T2, P2, V2, A2, mdot
 
-
-def calculate_multiple(value=None):
-    gas = multiple_gas_choice.get()
-    R, _ = gases[gas]
+def calculate_multiple(gas, inlet_inputs, stage_inputs):
+    gas_constant, _ = GASES[gas]
+    T1 = inlet_inputs["T1"] + 273.15
+    P1 = inlet_inputs["P1"] * 1000
     stations = [{
-        "T": multiple_temp_slider.get() + 273.15,
-        "P": multiple_pressure_slider.get() * 1000,
-        "V": multiple_speed_slider.get(),
-        "A": multiple_area_slider.get(),
-        "rho": (
-            multiple_pressure_slider.get() * 1000
-            / (R * (multiple_temp_slider.get() + 273.15))
-        )
+        "T": T1,
+        "P": P1,
+        "V": inlet_inputs["V1"],
+        "A": inlet_inputs["A1"],
+        "rho": P1 / (gas_constant * T1),
     }]
     stages = []
     warnings = []
 
-    for index, controls in enumerate(multiple_stage_sliders, start=1):
+    for index, controls in enumerate(stage_inputs, start=1):
         inlet = stations[-1]
-        P2 = controls["pressure"].get() * 1000
-        A2 = controls["area"].get()
-        q = controls["heat"].get() * 1000
+        P2 = controls["pressure"] * 1000
+        A2 = controls["area"]
+        heat = controls["heat"] * 1000
         outlet = solve_stage(
             gas, inlet["T"], inlet["P"], inlet["V"], inlet["A"],
-            P2, A2, q
+            P2, A2, heat,
         )
-
         if outlet is None:
-            multiple_result.config(
-                text=f"Invalid conditions in Stage {index}: "
-                     "No positive outlet temperature solution."
-            )
-            show_error(
-                f"INVALID FLOW CONDITIONS\n"
-                f"Stage {index} has no positive outlet temperature solution."
-            )
-            flow_state.update({
-                "multiple": True,
-                "segments": [],
-                "dots_per_second": 0,
-                "V1": 0,
-                "V2": 0
-            })
-            particles.clear()
-            canvas.delete("particle")
-            canvas.delete("cone")
-            update_warnings([
-                f"Cannot evaluate realism: invalid outlet state in Stage {index}."
-            ])
-            return
+            return None, f"Stage {index} has no positive outlet temperature solution."
 
-        T2, P2, V2, A2, mdot = outlet
+        T2, P2, V2, A2, mass_flow = outlet
         outlet_state = {
             "T": T2,
             "P": P2,
             "V": V2,
             "A": A2,
-            "rho": P2 / (R * T2)
+            "rho": P2 / (gas_constant * T2),
         }
         warnings.extend(
             f"Stage {index} — {warning}"
             for warning in check_realism(
                 gas,
                 inlet["T"], inlet["P"], inlet["V"],
-                T2, P2, V2, inlet["A"], A2
+                T2, P2, V2, inlet["A"], A2,
             )
         )
         stages.append({
             "inlet": inlet,
             "outlet": outlet_state,
-            "heat": q,
-            "mdot": mdot
+            "heat": heat,
+            "mdot": mass_flow,
         })
         stations.append(outlet_state)
 
-    update_warnings(warnings)
+    return {
+        "gas": gas,
+        "stations": stations,
+        "stages": stages,
+        "mass_flow": stages[0]["mdot"],
+        "warnings": warnings,
+    }, None
 
-    inlet = stations[0]
-    mdot = stages[0]["mdot"]
-    density = inlet["rho"]
-    molecules_per_second = (
-        inlet["P"] / (k_B * inlet["T"]) * inlet["A"] * inlet["V"]
-    )
-    dots_per_second = molecules_per_second / MOLECULES_PER_DOT
 
-    station_results = []
-    for index, station in enumerate(stations):
-        name = "Inlet" if index == 0 else (
-            "Outlet" if index == len(stations) - 1 else f"Connection {index}"
+def create_mission():
+    for _ in range(2000):
+        gas = random.choice(list(GASES))
+        values = {key: random_value(control) for key, control in SINGLE_CONTROLS.items()}
+        if values["V1"] <= 0:
+            continue
+        state = mission_physics(
+            gas, values["T1"], values["P1"], values["V1"], values["A1"],
+            values["P2"], values["A2"], values["q"],
         )
-        station_results.append(
-            f"{name}: T={station['T']-273.15:.2f} °C, "
-            f"P={station['P']/1000:.2f} kPa, "
-            f"V={station['V']:.2f} m/s, "
-            f"A={station['A']:.3f} m², "
-            f"ρ={station['rho']:.3f} kg/m³"
-        )
+        if state is None:
+            continue
 
-    stage_results = [
-        f"Stage {index}: q={stage['heat']/1000:.2f} kJ/kg, "
-        f"heat rate={stage['mdot']*stage['heat']/1000:.2f} kW"
-        for index, stage in enumerate(stages, start=1)
-    ]
-    multiple_result.config(
-        text=(
-            f"Gas: {gas}\n"
-            f"Mass Flow: {mdot:.3f} kg/s\n"
-            f"Inlet Density: {density:.3f} kg/m³\n\n"
-            + "\n".join(station_results)
-            + "\n\n"
-            + "\n".join(stage_results)
-        )
-    )
+        T1, P1, V1, T2, P2, V2, A1, A2 = state
+        if V2 > 120 or check_realism(
+            gas, T1, P1, V1, T2, P2, V2, A1, A2
+        ):
+            continue
 
-    segments = []
-    node_x = [78, 230, 390, 542]
-    for index, stage in enumerate(stages):
-        segments.append({
-            **stage,
-            "x_start": node_x[index] if index == 0 else node_x[index] + 5,
-            "x_end": node_x[index + 1] - 5
-        })
-
-    flow_state.update({
-        "multiple": True,
-        "segments": segments,
-        "A1": inlet["A"],
-        "A2": stations[-1]["A"],
-        "V1": inlet["V"],
-        "V2": stations[-1]["V"],
-        "dots_per_second": dots_per_second
-    })
-    draw_multiple_flow(stations, stages, node_x)
+        fixed_key = random.choice(("T1", "P1", "V1", "A1", "A2", "q"))
+        fixed_name = {
+            "T1": "Inlet temperature",
+            "P1": "Inlet pressure",
+            "V1": "Inlet speed",
+            "A1": "Inlet area",
+            "A2": "Outlet area",
+            "q": "Heat input",
+        }[fixed_key]
+        return {
+            "gas": gas,
+            "temperature": T2 - 273.15,
+            "velocity": V2,
+            "fixed_name": fixed_name,
+            "fixed_key": fixed_key,
+            "fixed_value": values[fixed_key],
+        }
+    return None
 
 
-
-def temp_to_color(temp):
-    # Temperature in Celsius
-    t = max(0, min(1, temp / 500))
-
-    red = int(255 * t)
+def interpolate_color(temp):
+    fraction = max(0, min(1, temp / 500))
+    red = int(255 * fraction)
     green = 30
-    blue = int(255 * (1 - t))
-
+    blue = int(255 * (1 - fraction))
     return f"#{red:02x}{green:02x}{blue:02x}"
 
 
-# Particle animation settings
-particles = []
-particle_limit = 5000
-spawn_rate = 2.5
-spawn_accumulator = 0
-last_frame = time.perf_counter()
-
-# Current flow conditions
-flow_state = {
-    "multiple": False,
-    "segments": [],
-    "A1": 0.1,
-    "A2": 0.05,
-    "V1": 20,
-    "V2": 80
-}
-
-def visual_speed(v):
-    return 15 +1.5*v
-
-
-def multiple_profile(x, segments):
-    previous_outlet = None
-    for segment in segments:
-        if x < segment["x_start"]:
-            state = previous_outlet or segment["inlet"]
-            return max(12, math.sqrt(state["A"] / math.pi) * 180), state["V"]
-
-        if x <= segment["x_end"]:
-            fraction = (x - segment["x_start"]) / (
-                segment["x_end"] - segment["x_start"]
-            )
-            inlet = segment["inlet"]
-            outlet = segment["outlet"]
-            inlet_radius = math.sqrt(inlet["A"] / math.pi) * 180
-            outlet_radius = math.sqrt(outlet["A"] / math.pi) * 180
-            radius = max(
-                12,
-                inlet_radius + (outlet_radius - inlet_radius) * fraction
-            )
-            velocity = inlet["V"] + (outlet["V"] - inlet["V"]) * fraction
-            return radius, velocity
-
-        previous_outlet = segment["outlet"]
-
-    state = previous_outlet
-    return max(12, math.sqrt(state["A"] / math.pi) * 180), state["V"]
-
-
-def update_particles():
-    global last_frame, spawn_accumulator
-
-    now = time.perf_counter()
-    dt = min(now - last_frame, 0.05)
-    last_frame = now
-
-    A1 = flow_state["A1"]
-    A2 = flow_state["A2"]
-    V1 = flow_state["V1"]
-    V2 = flow_state["V2"]
-
-    multiple = flow_state.get("multiple", False)
-    segments = flow_state.get("segments", [])
-    x1 = segments[0]["x_start"] if multiple and segments else 100
-    x2 = segments[-1]["x_end"] if multiple and segments else 520
-    cy = 200
-
-    r1 = max(12, math.sqrt(A1 / math.pi) * 180)
-    r2 = max(12, math.sqrt(A2 / math.pi) * 180)
-
-    # Spawn rate proportional to molecular flow
-    if not multiple or segments:
-        spawn_accumulator += flow_state["dots_per_second"] * dt
-
-    while (
-        spawn_accumulator >= 1
-        and len(particles) < particle_limit
-        and (not multiple or segments)
-    ):
-        offset = random.uniform(-0.95, 0.95)
-        xoffset = random.uniform(-10, 10)
-
-        particle_id = canvas.create_oval(
-            0, 0, 0, 0,
-            fill="#DDDDDD",
-            outline="",
-            tags="particle"
-        )
-
-        particles.append({
-            "id": particle_id,
-            "x": x1+xoffset,
-            "offset": offset
-        })
-
-        spawn_accumulator -= 1
-
-    # Move existing particles
-    for p in particles[:]:
-        if multiple:
-            if not segments:
-                canvas.delete(p["id"])
-                particles.remove(p)
-                continue
-
-            radius, velocity = multiple_profile(p["x"], segments)
-            p["x"] += visual_speed(velocity) * dt
-            if p["x"] >= x2:
-                canvas.delete(p["id"])
-                particles.remove(p)
-                continue
-            radius, _ = multiple_profile(p["x"], segments)
-            y = cy + p["offset"] * radius
-            size = 2.5
-            canvas.coords(
-                p["id"],
-                p["x"] - size,
-                y - size,
-                p["x"] + size,
-                y + size
-            )
-            continue
-
-        fraction = (p["x"] - x1) / (x2 - x1)
-        fraction = max(0, min(1, fraction))
-
-        smooth = fraction * fraction * (3 - 2 * fraction)
-        velocity = V1 + (V2 - V1) * smooth
-
-        speed = visual_speed(velocity)
-
-        p["x"] += speed * dt
-
-        fraction = (p["x"] - x1) / (x2 - x1)
-
-        if fraction >= 1:
-            canvas.delete(p["id"])
-            particles.remove(p)
-            continue
-
-        radius = r1 + (r2 - r1) * fraction
-
-        # Keep particles within cone
-        y = cy + p["offset"] * radius
-
-        size = 2.5
-
-        canvas.coords(
-            p["id"],
-            p["x"] - size,
-            y - size,
-            p["x"] + size,
-            y + size
-        )
-
-    # Keep particles above the gradient
-    canvas.tag_raise("particle")
-    canvas.tag_raise("error")
-    canvas.after(16, update_particles)
-
-
-
-def draw_cone(A1, A2, V1, V2, q, T1, T2):
-    canvas.delete("cone")
-    canvas.delete("error")
-
-    
-    width = 620
-    cy = 200
-    x1 = 100
-    x2 = 520
-
-    # Radius proportional to sqrt(area)
-    r1 = math.sqrt(A1 / math.pi) * 180
-    r2 = math.sqrt(A2 / math.pi) * 180
-
-    # Scale up for visibility
-    r1 = max(12, r1)
-    r2 = max(12, r2)
-
-
-
-    # Temperature colors
-    color1 = temp_to_color(T1 - 273.15)
-    color2 = temp_to_color(T2 - 273.15)
-
-    # Convert hex colors to RGB
-    rgb1 = [int(color1[i:i+2], 16) for i in (1, 3, 5)]
-    rgb2 = [int(color2[i:i+2], 16) for i in (1, 3, 5)]
-
-    # Draw cone as thin colored strips
-    steps = 150
-
-    for i in range(steps):
-        fraction1 = i / steps
-        fraction2 = (i + 1) / steps
-
-        xa = x1 + (x2 - x1) * fraction1
-        xb = x1 + (x2 - x1) * fraction2
-
-        ra = r1 + (r2 - r1) * fraction1
-        rb = r1 + (r2 - r1) * fraction2
-
-        rgb = [
-            int(rgb1[j] + (rgb2[j] - rgb1[j]) * fraction1)
-            for j in range(3)
-        ]
-
-        color = "#{:02x}{:02x}{:02x}".format(*rgb)
-
-        canvas.create_polygon(
-            xa, cy-ra,
-            xb+1, cy-rb,
-            xb+1, cy+rb,
-            xa, cy+ra,
-            fill=color,
-            outline=color,
-            tags="cone"
-        )
-
-    # Cone outline
-    canvas.create_polygon(
-        x1, cy-r1,
-        x2, cy-r2,
-        x2, cy+r2,
-        x1, cy+r1,
-        fill="",
-        outline="black",
-        width=2,
-        tags="cone"
-    )
-
-
-
-    # Inlet label
-    canvas.create_text(
-        x1, cy+r1+45,
-        text=(
-            f"INLET\n"
-            f"T = {T1-273.15:.1f} °C\n"
-            f"A = {A1:.3f} m²\n"
-            f"V = {V1:.1f} m/s"
-        ),
-        font=("Arial", 11),
-        justify="center",
-        fill = TEXT_COLOR,
-        tags="cone"
-
-    )
-
-    # Outlet label
-    canvas.create_text(
-        x2, cy+r2+45,
-        text=(
-            f"OUTLET\n"
-            f"T = {T2-273.15:.1f} °C\n"
-            f"A = {A2:.3f} m²\n"
-            f"V = {V2:.1f} m/s"
-        ),
-        font=("Arial", 11),
-        justify="center",
-        fill = TEXT_COLOR,
-        tags="cone"
-
-    )
-
-    # Heat transfer indication
-    if q > 0:
-        heat_text = f"HEATING: +{q/1000:.1f} kJ/kg"
-        heat_color = "red"
-        heat_arrow = tk.LAST
-    elif q < 0:
-        heat_text = f"COOLING: {q/1000:.1f} kJ/kg"
-        heat_color = "blue"
-        heat_arrow = tk.FIRST
+def single_flow_svg(result):
+    x1, x2, cy = 90, 610, 205
+    r1 = max(18, math.sqrt(result["A1"] / math.pi) * 180)
+    r2 = max(18, math.sqrt(result["A2"] / math.pi) * 180)
+    color1 = interpolate_color(result["T1"] - 273.15)
+    color2 = interpolate_color(result["T2"] - 273.15)
+    heat = result["q"] / 1000
+    if heat > 0:
+        heat_label, heat_color = f"HEATING: +{heat:.1f} kJ/kg", "#c62828"
+    elif heat < 0:
+        heat_label, heat_color = f"COOLING: {heat:.1f} kJ/kg", "#1565c0"
     else:
-        heat_text = "ADIABATIC: q = 0"
-        heat_color = "gray"
-        heat_arrow = None
-
-    canvas.create_text(
-        310, 30,
-        text=heat_text,
-        font=("Arial", 14, "bold"),
-        fill=heat_color,
-        tags="cone"
-    )
-
-    if heat_arrow:
-        canvas.create_line(
-            310, 60,
-            310, 120,
-            arrow=heat_arrow,
-            fill=heat_color,
-            width=4,
-            tags="cone"
-        )
-
-    canvas.create_text(
-        310, 400,
-        text="Single Stream Steady Flow System",
-        font=("Arial", 14, "bold"),
-        fill=TEXT_COLOR,
-        tags="cone"
-    )
+        heat_label, heat_color = "ADIABATIC: q = 0", "#555555"
+    return f"""
+    <svg viewBox="0 0 700 470" role="img" aria-label="Steady-flow duct visualization"
+         style="width:100%;height:auto;background:{BG_COLOR};border:1px solid #999">
+      <defs><linearGradient id="flow-gradient" x1="0" x2="1">
+        <stop offset="0%" stop-color="{color1}"/><stop offset="100%" stop-color="{color2}"/>
+      </linearGradient></defs>
+      <text x="350" y="35" text-anchor="middle" font-weight="bold" fill="{heat_color}">{heat_label}</text>
+      <polygon points="{x1},{cy-r1} {x2},{cy-r2} {x2},{cy+r2} {x1},{cy+r1}"
+               fill="url(#flow-gradient)" stroke="black" stroke-width="2"/>
+      <text x="{x1}" y="{cy+r1+35}" text-anchor="middle" font-size="13" fill="{TEXT_COLOR}">
+        <tspan x="{x1}" dy="0">INLET · T={result["T1"]-273.15:.1f} °C</tspan>
+        <tspan x="{x1}" dy="18">A={result["A1"]:.3f} m² · V={result["V1"]:.1f} m/s</tspan>
+      </text>
+      <text x="{x2}" y="{cy+r2+35}" text-anchor="middle" font-size="13" fill="{TEXT_COLOR}">
+        <tspan x="{x2}" dy="0">OUTLET · T={result["T2"]-273.15:.1f} °C</tspan>
+        <tspan x="{x2}" dy="18">A={result["A2"]:.3f} m² · V={result["V2"]:.1f} m/s</tspan>
+      </text>
+      <text x="350" y="445" text-anchor="middle" font-weight="bold" fill="{TEXT_COLOR}">Single Stream Steady Flow System</text>
+    </svg>
+    """
 
 
-def draw_multiple_flow(stations, stages, node_x):
-    canvas.delete("cone")
-    canvas.delete("error")
-    cy = 200
-
-    def radius(area):
-        return max(12, math.sqrt(area / math.pi) * 180)
-
-    def rgb_for_temp(temp):
-        color = temp_to_color(temp - 273.15)
-        return [int(color[i:i+2], 16) for i in (1, 3, 5)]
-
-    for index, stage in enumerate(stages):
+def multiple_flow_svg(result):
+    x_positions = (80, 260, 440, 620)
+    center_y = 205
+    shapes = []
+    for index, stage in enumerate(result["stages"]):
+        x1 = x_positions[index]
+        x2 = x_positions[index + 1]
         inlet = stage["inlet"]
         outlet = stage["outlet"]
-        x1 = node_x[index] if index == 0 else node_x[index] + 5
-        x2 = node_x[index + 1] - 5
-        r1 = radius(inlet["A"])
-        r2 = radius(outlet["A"])
-        rgb1 = rgb_for_temp(inlet["T"])
-        rgb2 = rgb_for_temp(outlet["T"])
-        steps = max(1, int((x2 - x1) / 2))
-
-        for strip in range(steps):
-            fraction1 = strip / steps
-            fraction2 = (strip + 1) / steps
-            xa = x1 + (x2 - x1) * fraction1
-            xb = x1 + (x2 - x1) * fraction2
-            ra = r1 + (r2 - r1) * fraction1
-            rb = r1 + (r2 - r1) * fraction2
-            color_rgb = [
-                int(rgb1[channel] + (rgb2[channel] - rgb1[channel]) * fraction1)
-                for channel in range(3)
-            ]
-            color = "#{:02x}{:02x}{:02x}".format(*color_rgb)
-            canvas.create_polygon(
-                xa, cy-ra,
-                xb+1, cy-rb,
-                xb+1, cy+rb,
-                xa, cy+ra,
-                fill=color,
-                outline=color,
-                tags="cone"
-            )
-
-        canvas.create_polygon(
-            x1, cy-r1,
-            x2, cy-r2,
-            x2, cy+r2,
-            x1, cy+r1,
-            fill="",
-            outline="black",
-            width=2,
-            tags="cone"
-        )
-
-        heat_kj = stage["heat"] / 1000
-        if heat_kj > 0:
-            heat_text, heat_color, arrow = f"S{index+1}: +{heat_kj:.1f} kJ/kg", "red", tk.LAST
-        elif heat_kj < 0:
-            heat_text, heat_color, arrow = f"S{index+1}: {heat_kj:.1f} kJ/kg", "blue", tk.FIRST
-        else:
-            heat_text, heat_color, arrow = f"S{index+1}: q = 0", "gray", None
-
-        center_x = (node_x[index] + node_x[index + 1]) / 2
-        canvas.create_text(
-            center_x, 24,
-            text=heat_text,
-            font=("Arial", 9, "bold"),
-            fill=heat_color,
-            tags="cone"
-        )
-        if arrow:
-            canvas.create_line(
-                center_x, 42,
-                center_x, 82,
-                arrow=arrow,
-                fill=heat_color,
-                width=3,
-                tags="cone"
-            )
-
-    for index in range(len(stages) - 1):
-        x1 = node_x[index + 1] - 5
-        x2 = node_x[index + 1] + 5
-        station = stations[index + 1]
-        r = radius(station["A"])
-        color_rgb = rgb_for_temp(station["T"])
-        color = "#{:02x}{:02x}{:02x}".format(*color_rgb)
-        canvas.create_rectangle(
-            x1, cy-r, x2, cy+r,
-            fill=color,
-            outline="black",
-            width=2,
-            tags="cone"
-        )
-
-    for index, station in enumerate(stations):
+        r1 = max(18, math.sqrt(inlet["A"] / math.pi) * 180)
+        r2 = max(18, math.sqrt(outlet["A"] / math.pi) * 180)
+        color1 = interpolate_color(inlet["T"] - 273.15)
+        color2 = interpolate_color(outlet["T"] - 273.15)
+        heat = stage["heat"] / 1000
+        heat_color = "#c62828" if heat > 0 else "#1565c0" if heat < 0 else "#555"
+        heat_text = f"S{index + 1}: {heat:+.1f} kJ/kg" if heat else f"S{index + 1}: q = 0"
+        shapes.append(f"""
+          <defs><linearGradient id="stage-{index}" x1="0" x2="1">
+            <stop offset="0%" stop-color="{color1}"/><stop offset="100%" stop-color="{color2}"/>
+          </linearGradient></defs>
+          <text x="{(x1+x2)/2}" y="35" text-anchor="middle" font-size="13"
+                font-weight="bold" fill="{heat_color}">{heat_text}</text>
+          <polygon points="{x1},{center_y-r1} {x2},{center_y-r2} {x2},{center_y+r2} {x1},{center_y+r1}"
+                   fill="url(#stage-{index})" stroke="black" stroke-width="2"/>
+        """)
+    labels = []
+    for index, station in enumerate(result["stations"]):
         name = "INLET" if index == 0 else (
-            "OUTLET" if index == len(stations) - 1 else f"CONNECTION {index}"
+            "OUTLET" if index == 3 else f"CONNECTION {index}"
         )
-        canvas.create_text(
-            node_x[index], cy + radius(station["A"]) + 55,
-            text=(
-                f"{name}\n"
-                f"T = {station['T']-273.15:.1f} °C\n"
-                f"P = {station['P']/1000:.1f} kPa\n"
-                f"V = {station['V']:.1f} m/s\n"
-                f"A = {station['A']:.3f} m²\n"
-                f"ρ = {station['rho']:.3f} kg/m³"
+        y = center_y + max(18, math.sqrt(station["A"] / math.pi) * 180) + 32
+        labels.append(f"""
+          <text x="{x_positions[index]}" y="{y}" text-anchor="middle" font-size="11"
+                fill="{TEXT_COLOR}">
+            <tspan x="{x_positions[index]}" dy="0">{name}</tspan>
+            <tspan x="{x_positions[index]}" dy="15">T={station["T"]-273.15:.1f} °C</tspan>
+            <tspan x="{x_positions[index]}" dy="15">P={station["P"]/1000:.1f} kPa</tspan>
+            <tspan x="{x_positions[index]}" dy="15">V={station["V"]:.1f} m/s</tspan>
+            <tspan x="{x_positions[index]}" dy="15">A={station["A"]:.3f} m²</tspan>
+          </text>
+        """)
+    return f"""
+    <svg viewBox="0 0 700 490" role="img" aria-label="Three-stage flow visualization"
+         style="width:100%;height:auto;background:{BG_COLOR};border:1px solid #999">
+      {''.join(shapes)}
+      {''.join(labels)}
+      <text x="350" y="480" text-anchor="middle" font-weight="bold" fill="{TEXT_COLOR}">
+        Three-Stage Steady Flow System
+      </text>
+    </svg>
+    """
+
+
+def show_warnings(warnings):
+    if warnings:
+        st.warning("\n\n".join(f"⚠️ {warning}" for warning in warnings))
+    else:
+        st.success("✓ No realism warnings detected.")
+
+
+st.title("Alan's Spectacular Steady State Steady Flow Systems")
+st.caption("Ideal-gas steady-flow simulator")
+mode = st.sidebar.radio(
+    "Choose a mode",
+    ("Free Play", "Mission Mode", "Multiple Mode"),
+    key="mode",
+)
+
+for key, control in SINGLE_CONTROLS.items():
+    st.session_state.setdefault(f"single_{key}", control[3])
+st.session_state.setdefault("single_gas", "Air")
+for key, control in MULTIPLE_CONTROLS.items():
+    st.session_state.setdefault(f"multi_{key}", control[3])
+st.session_state.setdefault("multi_gas", "Air")
+for index, (pressure, area) in enumerate(STAGE_DEFAULTS, start=1):
+    st.session_state.setdefault(f"stage_{index}_pressure", pressure)
+    st.session_state.setdefault(f"stage_{index}_area", area)
+    st.session_state.setdefault(f"stage_{index}_heat", 0)
+st.session_state.setdefault("mission_score", 0)
+st.session_state.setdefault("mission", None)
+st.session_state.setdefault("mission_notice", "")
+
+if mode in ("Free Play", "Mission Mode"):
+    if st.sidebar.button("🎲 Randomize inputs", key="randomize_single"):
+        for key, control in SINGLE_CONTROLS.items():
+            st.session_state[f"single_{key}"] = random_value(control)
+        st.session_state["single_gas"] = random.choice(list(GASES))
+    gas = st.sidebar.selectbox(
+        "Select gas", list(GASES), key="single_gas"
+    )
+    st.sidebar.subheader("Inlet")
+    single_inputs = {}
+    for key in ("T1", "P1", "V1", "A1"):
+        label, minimum, maximum, default, step = SINGLE_CONTROLS[key]
+        single_inputs[key] = st.sidebar.slider(
+            label, minimum, maximum, step=step, key=f"single_{key}"
+        )
+    st.sidebar.subheader("Outlet")
+    for key in ("P2", "A2"):
+        label, minimum, maximum, default, step = SINGLE_CONTROLS[key]
+        single_inputs[key] = st.sidebar.slider(
+            label, minimum, maximum, step=step, key=f"single_{key}"
+        )
+    st.sidebar.subheader("Energy transfer")
+    label, minimum, maximum, default, step = SINGLE_CONTROLS["q"]
+    single_inputs["q"] = st.sidebar.slider(
+        label, minimum, maximum, step=step, key="single_q"
+    )
+
+    if mode == "Mission Mode":
+        if st.session_state["mission"] is None:
+            st.session_state["mission"] = create_mission()
+        mission = st.session_state["mission"]
+        st.subheader("Mission Mode")
+        st.write(f"**Score: {st.session_state['mission_score']}**")
+        if st.session_state["mission_notice"]:
+            st.success(st.session_state["mission_notice"])
+            st.session_state["mission_notice"] = ""
+        if mission is None:
+            st.error("Could not generate a warning-free mission. Try again.")
+            if st.button("Generate another mission"):
+                st.session_state["mission"] = create_mission()
+                st.rerun()
+        else:
+            tolerance = (
+                MISSION_AREA_TOL
+                if mission["fixed_key"] in ("A1", "A2")
+                else MISSION_INPUT_TOL
+            )
+            st.info(
+                f"Use **{mission['gas']}**. Reach an outlet temperature of "
+                f"**{mission['temperature']:.1f} °C** (±{MISSION_TEMP_TOL:g} °C) "
+                f"and velocity of **{mission['velocity']:.1f} m/s** "
+                f"(±{MISSION_VELOCITY_TOL:g} m/s). Keep "
+                f"**{mission['fixed_name']}** at **{mission['fixed_value']:.2f}** "
+                f"(±{tolerance:g}). Avoid realism warnings."
+            )
+
+    result = calculate_single(gas, single_inputs)
+    if result is None:
+        st.error("Invalid conditions: no positive outlet temperature solution.")
+    else:
+        if mode == "Mission Mode":
+            mission = st.session_state["mission"]
+            if mission is not None:
+                tolerance = (
+                    MISSION_AREA_TOL
+                    if mission["fixed_key"] in ("A1", "A2")
+                    else MISSION_INPUT_TOL
+                )
+                fixed_tolerance = max(
+                    tolerance, SINGLE_CONTROLS[mission["fixed_key"]][4] / 2
+                )
+                is_complete = (
+                    gas == mission["gas"]
+                    and abs(result["T2"] - 273.15 - mission["temperature"])
+                    <= MISSION_TEMP_TOL
+                    and abs(result["V2"] - mission["velocity"])
+                    <= MISSION_VELOCITY_TOL
+                    and abs(
+                        single_inputs[mission["fixed_key"]]
+                        - mission["fixed_value"]
+                    ) <= fixed_tolerance
+                    and not result["warnings"]
+                )
+                if is_complete:
+                    st.session_state["mission_score"] += 1
+                    st.session_state["mission_notice"] = (
+                        f"🎉 Mission complete! Score: "
+                        f"{st.session_state['mission_score']}"
+                    )
+                    st.session_state["mission"] = create_mission()
+                    st.rerun()
+
+        st.subheader("Calculated results")
+        metric_columns = st.columns(4)
+        metric_columns[0].metric("Mass flow", f"{result['mass_flow']:.3f} kg/s")
+        metric_columns[1].metric(
+            "Outlet temperature", f"{result['T2']-273.15:.2f} °C"
+        )
+        metric_columns[2].metric("Outlet velocity", f"{result['V2']:.2f} m/s")
+        metric_columns[3].metric(
+            "Heat rate", f"{result['mass_flow'] * result['q'] / 1000:.2f} kW"
+        )
+        st.write(
+            f"Inlet density: **{result['density1']:.3f} kg/m³** · "
+            f"Outlet density: **{result['density2']:.3f} kg/m³** · "
+            f"Applied heat: **{result['q']/1000:.2f} kJ/kg**"
+        )
+        show_warnings(result["warnings"])
+        st.markdown(single_flow_svg(result), unsafe_allow_html=True)
+else:
+    if st.sidebar.button("🎲 Randomize inputs", key="randomize_multiple"):
+        for key, control in MULTIPLE_CONTROLS.items():
+            st.session_state[f"multi_{key}"] = random_value(control)
+        for index, (pressure, area) in enumerate(STAGE_DEFAULTS, start=1):
+            st.session_state[f"stage_{index}_pressure"] = random_value(
+                ("Pressure", 10, 1000, pressure, 1)
+            )
+            st.session_state[f"stage_{index}_area"] = random_value(
+                ("Area", 0.01, 1.0, area, 0.01)
+            )
+            st.session_state[f"stage_{index}_heat"] = random_value(
+                ("Heat", -500, 500, 0, 1)
+            )
+        st.session_state["multi_gas"] = random.choice(list(GASES))
+
+    gas = st.sidebar.selectbox("Select gas", list(GASES), key="multi_gas")
+    st.sidebar.subheader("System inlet")
+    inlet_inputs = {}
+    for key, control in MULTIPLE_CONTROLS.items():
+        label, minimum, maximum, default, step = control
+        inlet_inputs[key] = st.sidebar.slider(
+            label, minimum, maximum, step=step, key=f"multi_{key}"
+        )
+    stage_inputs = []
+    for index in range(1, 4):
+        st.sidebar.subheader(f"Stage {index} outlet")
+        pressure = st.sidebar.slider(
+            "Pressure (kPa)", 10, 1000,
+            key=f"stage_{index}_pressure",
+        )
+        area = st.sidebar.slider(
+            "Area (m²)", 0.01, 1.0,
+            step=0.01, key=f"stage_{index}_area",
+        )
+        heat = st.sidebar.slider(
+            "Heat transfer (kJ/kg)", -500, 500,
+            key=f"stage_{index}_heat",
+        )
+        stage_inputs.append({"pressure": pressure, "area": area, "heat": heat})
+
+    multiple_result, error = calculate_multiple(gas, inlet_inputs, stage_inputs)
+    if error:
+        st.error(error)
+    else:
+        st.subheader("Calculated results")
+        st.metric("Mass flow", f"{multiple_result['mass_flow']:.3f} kg/s")
+        show_warnings(multiple_result["warnings"])
+        st.markdown(multiple_flow_svg(multiple_result), unsafe_allow_html=True)
+        station_rows = []
+        for index, station in enumerate(multiple_result["stations"]):
+            name = "Inlet" if index == 0 else (
+                "Outlet" if index == 3 else f"Connection {index}"
+            )
+            station_rows.append({
+                "Station": name,
+                "Temperature (°C)": round(station["T"] - 273.15, 2),
+                "Pressure (kPa)": round(station["P"] / 1000, 2),
+                "Velocity (m/s)": round(station["V"], 2),
+                "Area (m²)": round(station["A"], 3),
+                "Density (kg/m³)": round(station["rho"], 3),
+            })
+        st.dataframe(station_rows, hide_index=True, width="stretch")
+        stage_rows = [{
+            "Stage": index,
+            "Heat transfer (kJ/kg)": round(stage["heat"] / 1000, 2),
+            "Heat rate (kW)": round(
+                stage["mdot"] * stage["heat"] / 1000, 2
             ),
-            font=("Arial", 9),
-            justify="center",
-            fill=TEXT_COLOR,
-            width=150,
-            tags="cone"
-        )
-
-    canvas.create_text(
-        310, 425,
-        text="Three-Stage Steady Flow System",
-        font=("Arial", 13, "bold"),
-        fill=TEXT_COLOR,
-        tags="cone"
-    )
-
-
-# GUI
-
-root = tk.Tk()
-root.configure(bg=BG_COLOR)
-
-root.option_add("*Background", BG_COLOR)
-root.option_add("*Foreground", TEXT_COLOR)
-root.option_add("*highlightBackground", BG_COLOR)
-
-root.title("Steady Flow Simulator")
-root.geometry("1100x850")
-
-# Left panel
-
-left_container = tk.Frame(root, width=440)
-left_container.pack(side="left", fill="y", padx=10, pady=10)
-left_container.pack_propagate(False)
-
-scroll_canvas = tk.Canvas(left_container, highlightthickness=0)
-scrollbar = ttk.Scrollbar(
-    left_container,
-    orient="vertical",
-    command=scroll_canvas.yview
-)
-
-scroll_canvas.configure(yscrollcommand=scrollbar.set)
-
-scrollbar.pack(side="right", fill="y")
-scroll_canvas.pack(side="left", fill="both", expand=True)
-
-left_frame = tk.Frame(scroll_canvas)
-multiple_frame = tk.Frame(scroll_canvas)
-
-window_id = scroll_canvas.create_window(
-    (0, 0),
-    window=left_frame,
-    anchor="nw"
-)
-
-def update_scroll_region(event):
-    scroll_canvas.configure(
-        scrollregion=scroll_canvas.bbox("all")
-    )
-
-def resize_content(event):
-    scroll_canvas.itemconfigure(
-        window_id,
-        width=event.width
-    )
-
-left_frame.bind("<Configure>", update_scroll_region)
-multiple_frame.bind("<Configure>", update_scroll_region)
-scroll_canvas.bind("<Configure>", resize_content)
-
-
-# Right panel
-right_frame = tk.Frame(root)
-right_frame.pack(
-    side="right",
-    fill="both",
-    expand=True,
-    padx=20,
-    pady=10
-)
-
-tk.Label(
-    left_frame,
-    text="STEADY FLOW CONTROLS",
-    font=("Arial", 15, "bold")
-).pack(pady=5)
-
-
-
-randomize_button = tk.Button(
-    left_frame,
-    text="Randomize Inputs", padx=20, pady=10,
-    command=randomize_inputs
-)
-randomize_button.pack(pady=15)
-
-
-
-tk.Label(left_frame, text="Select Gas").pack()
-
-gas_choice = ttk.Combobox(
-    left_frame,
-    values=list(gases.keys()),
-    state="readonly"
-)
-gas_choice.set("Air")
-gas_choice.pack(pady=5)
-gas_choice.bind("<<ComboboxSelected>>", calculate)
-
-
-def add_slider(label, minimum, maximum, default, resolution=1):
-    tk.Label(left_frame, text=label).pack()
-
-    slider = tk.Scale(
-        left_frame,
-        from_=minimum,
-        to=maximum,
-        resolution=resolution,
-        orient="horizontal",
-        length=350,
-        command=calculate
-    )
-    slider.set(default)
-    slider.pack(pady=1)
-    return slider
-
-
-tk.Label(
-    left_frame,
-    text="INLET",
-    font=("Arial", 12, "bold")
-).pack(pady=8)
-
-temp_slider = add_slider(
-    "Temperature (°C)", 0, 500, 25
-)
-pressure_slider = add_slider(
-    "Pressure (kPa)", 50, 1000, 200
-)
-speed_slider = add_slider(
-    "Velocity (m/s)", 0, 200, 20
-)
-area_slider = add_slider(
-    "Area (m²)", 0.01, 1, 0.1, 0.01
-)
-
-tk.Label(
-    left_frame,
-    text="OUTLET",
-    font=("Arial", 12, "bold")
-).pack(pady=8)
-
-out_pressure_slider = add_slider(
-    "Pressure (kPa)", 10, 1000, 100
-)
-out_area_slider = add_slider(
-    "Area (m²)", 0.01, 1, 0.05, 0.01
-)
-
-tk.Label(
-    left_frame,
-    text="ENERGY TRANSFER",
-    font=("Arial", 12, "bold")
-).pack(pady=8)
-
-heat_slider = add_slider(
-    "Heat Transfer (kJ/kg)", -500, 500, 0
-)
-
-tk.Label(
-    left_frame,
-    text="CALCULATED RESULTS",
-    font=("Arial", 12, "bold")
-).pack(pady=10)
-
-result = tk.Label(
-    left_frame,
-    text="",
-    font=("Arial", 11),
-    justify="left"
-)
-result.pack(pady=5)
-
-
-def add_multiple_slider(label, minimum, maximum, default, resolution=1):
-    tk.Label(multiple_frame, text=label).pack()
-
-    slider = tk.Scale(
-        multiple_frame,
-        from_=minimum,
-        to=maximum,
-        resolution=resolution,
-        orient="horizontal",
-        length=350,
-        command=calculate_multiple
-    )
-    slider.set(default)
-    slider.pack(pady=1)
-    return slider
-
-
-tk.Label(
-    multiple_frame,
-    text="THREE-STAGE FLOW CONTROLS",
-    font=("Arial", 15, "bold")
-).pack(pady=5)
-
-multiple_randomize_button = tk.Button(
-    multiple_frame,
-    text="Randomize Inputs", padx=20, pady=10,
-    command=lambda: randomize_multiple_inputs()
-)
-multiple_randomize_button.pack(pady=15)
-
-tk.Label(multiple_frame, text="Select Gas").pack()
-multiple_gas_choice = ttk.Combobox(
-    multiple_frame,
-    values=list(gases.keys()),
-    state="readonly"
-)
-multiple_gas_choice.set("Air")
-multiple_gas_choice.pack(pady=5)
-multiple_gas_choice.bind("<<ComboboxSelected>>", calculate_multiple)
-
-tk.Label(
-    multiple_frame,
-    text="SYSTEM INLET",
-    font=("Arial", 12, "bold")
-).pack(pady=8)
-
-multiple_temp_slider = add_multiple_slider("Temperature (°C)", 0, 500, 25)
-multiple_pressure_slider = add_multiple_slider("Pressure (kPa)", 50, 1000, 200)
-multiple_speed_slider = add_multiple_slider("Velocity (m/s)", 0, 200, 20)
-multiple_area_slider = add_multiple_slider(
-    "Area (m²)", 0.01, 1, 0.1, 0.01
-)
-
-multiple_stage_sliders = []
-for stage_number, defaults in enumerate(
-    ((150, 0.08), (100, 0.06), (100, 0.05)),
-    start=1
-):
-    tk.Label(
-        multiple_frame,
-        text=f"STAGE {stage_number} OUTLET",
-        font=("Arial", 12, "bold")
-    ).pack(pady=8)
-    multiple_stage_sliders.append({
-        "pressure": add_multiple_slider(
-            "Pressure (kPa)", 10, 1000, defaults[0]
-        ),
-        "area": add_multiple_slider(
-            "Area (m²)", 0.01, 1, defaults[1], 0.01
-        ),
-        "heat": add_multiple_slider(
-            "Heat Transfer (kJ/kg)", -500, 500, 0
-        )
-    })
-
-tk.Label(
-    multiple_frame,
-    text="CALCULATED RESULTS",
-    font=("Arial", 12, "bold")
-).pack(pady=10)
-
-multiple_result = tk.Label(
-    multiple_frame,
-    text="",
-    font=("Arial", 10),
-    justify="left",
-    wraplength=380
-)
-multiple_result.pack(pady=5)
-
-
-def randomize_multiple_inputs():
-    sliders = [
-        multiple_temp_slider,
-        multiple_pressure_slider,
-        multiple_speed_slider,
-        multiple_area_slider
-    ]
-    for stage in multiple_stage_sliders:
-        sliders.extend(stage.values())
-
-    for slider in sliders:
-        slider.set(random_slider_value(slider))
-
-    multiple_gas_choice.set(random.choice(list(gases.keys())))
-    calculate_multiple()
-
-
-
-
-tk.Label(
-    right_frame,
-    text="FLOW VISUALIZATION",
-    font=("Arial", 16, "bold")
-).pack(pady=10)
-
-
-
-mission_sliders = {
-    "Inlet temperature": temp_slider,
-    "Inlet pressure": pressure_slider,
-    "Inlet speed": speed_slider,
-    "Inlet area": area_slider,
-    "Outlet area": out_area_slider,
-    "Heat input": heat_slider
-}
-
-
-# Physical realism warning panel
-warning_frame = tk.LabelFrame(
-    right_frame,
-    text="Physical Realism Warnings",
-    font=("Arial", 12, "bold"),
-    padx=12,
-    pady=10
-)
-warning_frame.pack(fill="x", padx=10, pady=10)
-
-warning_label = tk.Label(
-    warning_frame,
-    text="Checking flow conditions...",
-    font=("Arial", 10),
-    justify="left",
-    anchor="w",
-    wraplength=550
-)
-warning_label.pack(fill="x")
-
-
-canvas = tk.Canvas(
-    right_frame,
-    width=620,
-    height=440,
-    bg=BG_COLOR,
-    highlightthickness=1,
-    highlightbackground="gray"
-)
-canvas.pack(pady=20)
-
-
-mission_frame = tk.LabelFrame(
-    right_frame,
-    text="Mission Mode",
-    bg=BG_COLOR,
-    fg=TEXT_COLOR,
-    font=("Arial", 12, "bold"),
-    padx=12,
-    pady=10
-)
-
-score_label = tk.Label(
-    mission_frame,
-    text="Score: 0",
-    bg=BG_COLOR,
-    fg=TEXT_COLOR,
-    font=("Arial", 13, "bold")
-)
-score_label.pack(anchor="w")
-
-mission_label = tk.Label(
-    mission_frame,
-    text="",
-    bg=BG_COLOR,
-    fg=TEXT_COLOR,
-    font=("Arial", 11),
-    justify="left",
-    wraplength=500
-)
-mission_label.pack(anchor="w", pady=8)
-
-mission_status = tk.Label(
-    mission_frame,
-    text="",
-    bg=BG_COLOR,
-    fg="green",
-    font=("Arial", 11, "bold")
-)
-mission_status.pack(anchor="w")
-
-
-def reset_particles():
-    global spawn_accumulator
-    canvas.delete("particle")
-    particles.clear()
-    spawn_accumulator = 0
-
-
-def show_control_panel(frame):
-    scroll_canvas.itemconfigure(window_id, window=frame)
-    scroll_canvas.update_idletasks()
-    scroll_canvas.configure(scrollregion=scroll_canvas.bbox("all"))
-
-
-def freeplayon():
-    global gameMode, mainMenu
-    gameMode = 1
-    mainMenu = False
-    show_control_panel(left_frame)
-    reset_particles()
-    menuOverlay.place_forget()
-    calculate()
-
-
-def missionon():
-    global gameMode, mainMenu
-    gameMode = 2
-    show_control_panel(left_frame)
-    reset_particles()
-    mission_frame.pack(fill="x", padx=10, pady=10)
-    mission_status.config(text="")
-    generate_mission()
-    mainMenu = False
-    menuOverlay.place_forget()
-
-
-def multipleon():
-    global gameMode, mainMenu
-    gameMode = 3
-    mainMenu = False
-    show_control_panel(multiple_frame)
-    reset_particles()
-    menuOverlay.place_forget()
-    calculate_multiple()
-
-
-    
-if mainMenu:
-    menuOverlay = tk.Frame(root, bg=BG_COLOR)
-    #  place(relwidth=1, relheight=1) to stretch across 100% of parent width and height
-    menuOverlay.place(relx=0, rely=0, relwidth=1, relheight=1.0)
-    lbl = tk.Label(menuOverlay, text="Alan's Spectacular Steady\nState Steady Flow Systems", fg=TEXT_COLOR, bg=BG_COLOR, font=("Arial", 50, "bold"))
-    lbl.pack(pady = 200)
-
-    freePlayButton = tk.Button(menuOverlay, text="Free Play", padx=20, pady=10, command=freeplayon)
-    freePlayButton.pack()
-    missionButton = tk.Button(menuOverlay, text="Mission Mode", padx=20, pady=10, command=missionon)
-    missionButton.pack()
-    multiplePlayButton = tk.Button(menuOverlay, text="Multiple Mode", padx=20, pady=10, command=multipleon)
-    multiplePlayButton.pack()
-
-
-
-calculate()
-root.after(16, update_particles)
-root.mainloop()
+        } for index, stage in enumerate(multiple_result["stages"], start=1)]
+        st.dataframe(stage_rows, hide_index=True, width="stretch")
