@@ -470,7 +470,7 @@ def single_flow_svg(result):
         heat_label, heat_color = "ADIABATIC: q = 0", "#555555"
     heat_arrow = ""
     if heat != 0:
-        arrow_start, arrow_end = (60, 120) if heat > 0 else (120, 60)
+        arrow_start, arrow_end = (60, 150) if heat > 0 else (150, 60)
         heat_arrow = f"""
           <line x1="350" y1="{arrow_start}" x2="350" y2="{arrow_end}"
                 stroke="{heat_color}" stroke-width="4" marker-end="url(#heat-arrow)"/>
