@@ -58,7 +58,7 @@ def random_value(control):
     steps = round((maximum - minimum) / step)
     return round(minimum + random.randint(0, steps) * step, 6)
 
-# Calculates the physics of the mission based on the provided parameters
+# Calculates the physics based on the provided parameters
 def mission_physics(gas, T1_C, P1_kPa, V1, A1, P2_kPa, A2, q_kJ):
     gas_constant, heat_capacity = GASES[gas]
     T1 = T1_C + 273.15
@@ -88,7 +88,7 @@ def mission_physics(gas, T1_C, P1_kPa, V1, A1, P2_kPa, A2, q_kJ):
     V2 = mass_flow / (density2 * A2)
     return T1, P1, V1, T2, P2, V2, A1, A2
 
-# Checks the realism of the mission parameters
+# Checks the realism of input parameters
 def check_realism(gas, T1, P1, V1, T2, P2, V2, A1, A2):
     warnings = []
     gas_constant, heat_capacity = GASES[gas]
