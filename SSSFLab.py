@@ -1,3 +1,5 @@
+import base64
+import json
 import math
 import random
 
@@ -28,6 +30,8 @@ MISSION_TEMP_TOL = 5
 MISSION_VELOCITY_TOL = 5
 MISSION_INPUT_TOL = 5.0
 MISSION_AREA_TOL = 0.05
+BOLTZMANN_CONSTANT = 1.380649e-23
+MOLECULES_PER_PARTICLE = 1e25
 
 SINGLE_CONTROLS = {
     "T1": ("Inlet temperature (°C)", 0, 500, 25, 1),
@@ -289,7 +293,7 @@ def calculate_multiple(gas, inlet_inputs, stage_inputs):
     }, None
 
 
-def create_mission():
+def create_mission(current_gas=None, current_inputs=None):
     for _ in range(2000):
         gas = random.choice(list(GASES))
         values = {key: random_value(control) for key, control in SINGLE_CONTROLS.items()}
@@ -307,6 +311,23 @@ def create_mission():
             gas, T1, P1, V1, T2, P2, V2, A1, A2
         ):
             continue
+        if gas == current_gas and current_inputs is not None:
+            current_state = mission_physics(
+                gas,
+                current_inputs["T1"],
+                current_inputs["P1"],
+                current_inputs["V1"],
+                current_inputs["A1"],
+                current_inputs["P2"],
+                current_inputs["A2"],
+                current_inputs["q"],
+            )
+            if current_state is not None and (
+                abs((current_state[3] - 273.15) - (T2 - 273.15))
+                <= MISSION_TEMP_TOL
+                and abs(current_state[5] - V2) <= MISSION_VELOCITY_TOL
+            ):
+                continue
 
         fixed_key = random.choice(("T1", "P1", "V1", "A1", "A2", "q"))
         fixed_name = {
@@ -336,6 +357,104 @@ def interpolate_color(temp):
     return f"#{red:02x}{green:02x}{blue:02x}"
 
 
+def particle_rate(pressure, temperature, area, velocity):
+    molecules_per_second = (
+        pressure / (BOLTZMANN_CONSTANT * temperature) * area * velocity
+    )
+    return molecules_per_second / MOLECULES_PER_PARTICLE
+
+
+def animated_flow_html(svg, profiles, dots_per_second):
+    profiles_json = json.dumps(profiles)
+    rate_json = json.dumps(max(0, dots_per_second))
+    return f"""
+    <!doctype html>
+    <html>
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+    </head>
+    <body style="margin:0">
+    <div id="flow-visualization" class="flow-visualization">
+      {svg}
+    <script>
+      (() => {{
+        const svg = document.getElementById("flow-visualization").querySelector("svg");
+        const profiles = {profiles_json};
+        const rate = {rate_json};
+        const particles = [];
+        let lastFrame = performance.now();
+        let spawnAccumulator = 0;
+        const maxParticles = 160;
+        const firstX = profiles[0].x1;
+        const lastX = profiles[profiles.length - 1].x2;
+        const centerY = 205;
+        const svgNamespace = "http://www.w3.org/2000/svg";
+
+        function profileAt(x) {{
+          const segment = profiles.find((item) => x <= item.x2) || profiles[profiles.length - 1];
+          const fraction = Math.max(0, Math.min(1, (x - segment.x1) / (segment.x2 - segment.x1)));
+          return {{
+            radius: segment.r1 + (segment.r2 - segment.r1) * fraction,
+            velocity: segment.v1 + (segment.v2 - segment.v1) * fraction
+          }};
+        }}
+
+        function spawnParticle() {{
+          const circle = document.createElementNS(svgNamespace, "circle");
+          circle.setAttribute("r", "2.5");
+          circle.setAttribute("fill", "#eeeeee");
+          circle.setAttribute("stroke", "#555555");
+          circle.setAttribute("stroke-width", "0.7");
+          circle.setAttribute("pointer-events", "none");
+          svg.appendChild(circle);
+          particles.push({{
+            circle,
+            x: firstX + Math.random() * 8,
+            offset: Math.random() * 1.9 - 0.95
+          }});
+        }}
+
+        function animate(now) {{
+          const dt = Math.min((now - lastFrame) / 1000, 0.05);
+          lastFrame = now;
+          spawnAccumulator += rate * dt;
+          while (spawnAccumulator >= 1 && particles.length < maxParticles) {{
+            spawnParticle();
+            spawnAccumulator -= 1;
+          }}
+
+          for (let index = particles.length - 1; index >= 0; index--) {{
+            const particle = particles[index];
+            const before = profileAt(particle.x);
+            particle.x += (15 + 1.5 * before.velocity) * dt;
+            if (particle.x >= lastX) {{
+              particle.circle.remove();
+              particles.splice(index, 1);
+              continue;
+            }}
+            const current = profileAt(particle.x);
+            particle.circle.setAttribute("cx", particle.x);
+            particle.circle.setAttribute("cy", centerY + particle.offset * current.radius);
+          }}
+          requestAnimationFrame(animate);
+        }}
+
+        requestAnimationFrame(animate);
+      }})();
+    </script>
+    </div>
+    </body>
+    </html>
+    """
+
+
+def show_animated_flow(svg, profiles, dots_per_second, height):
+    html = animated_flow_html(svg, profiles, dots_per_second)
+    encoded_html = base64.b64encode(html.encode("utf-8")).decode("ascii")
+    st.iframe(f"data:text/html;base64,{encoded_html}", height=height)
+
+
 def single_flow_svg(result):
     x1, x2, cy = 90, 610, 205
     r1 = max(18, math.sqrt(result["A1"] / math.pi) * 180)
@@ -349,15 +468,30 @@ def single_flow_svg(result):
         heat_label, heat_color = f"COOLING: {heat:.1f} kJ/kg", "#1565c0"
     else:
         heat_label, heat_color = "ADIABATIC: q = 0", "#555555"
+    heat_arrow = ""
+    if heat != 0:
+        arrow_start, arrow_end = (60, 120) if heat > 0 else (120, 60)
+        heat_arrow = f"""
+          <line x1="350" y1="{arrow_start}" x2="350" y2="{arrow_end}"
+                stroke="{heat_color}" stroke-width="4" marker-end="url(#heat-arrow)"/>
+        """
     return f"""
     <svg viewBox="0 0 700 470" role="img" aria-label="Steady-flow duct visualization"
          style="width:100%;height:auto;background:{BG_COLOR};border:1px solid #999">
-      <defs><linearGradient id="flow-gradient" x1="0" x2="1">
-        <stop offset="0%" stop-color="{color1}"/><stop offset="100%" stop-color="{color2}"/>
-      </linearGradient></defs>
+      <defs>
+        <linearGradient id="flow-gradient" x1="0" x2="1">
+          <stop offset="0%" stop-color="{color1}"/>
+          <stop offset="100%" stop-color="{color2}"/>
+        </linearGradient>
+        <marker id="heat-arrow" markerWidth="10" markerHeight="8" refX="8" refY="4"
+                orient="auto" markerUnits="strokeWidth">
+          <path d="M0,0 L0,8 L10,4 z" fill="{heat_color}"/>
+        </marker>
+      </defs>
       <text x="350" y="35" text-anchor="middle" font-weight="bold" fill="{heat_color}">{heat_label}</text>
       <polygon points="{x1},{cy-r1} {x2},{cy-r2} {x2},{cy+r2} {x1},{cy+r1}"
                fill="url(#flow-gradient)" stroke="black" stroke-width="2"/>
+      {heat_arrow}
       <text x="{x1}" y="{cy+r1+35}" text-anchor="middle" font-size="13" fill="{TEXT_COLOR}">
         <tspan x="{x1}" dy="0">INLET · T={result["T1"]-273.15:.1f} °C</tspan>
         <tspan x="{x1}" dy="18">A={result["A1"]:.3f} m² · V={result["V1"]:.1f} m/s</tspan>
@@ -387,14 +521,30 @@ def multiple_flow_svg(result):
         heat = stage["heat"] / 1000
         heat_color = "#c62828" if heat > 0 else "#1565c0" if heat < 0 else "#555"
         heat_text = f"S{index + 1}: {heat:+.1f} kJ/kg" if heat else f"S{index + 1}: q = 0"
+        arrow = ""
+        if heat != 0:
+            arrow_start, arrow_end = (50, 80) if heat > 0 else (80, 50)
+            arrow = f"""
+              <line x1="{(x1+x2)/2}" y1="{arrow_start}" x2="{(x1+x2)/2}"
+                    y2="{arrow_end}" stroke="{heat_color}" stroke-width="3"
+                    marker-end="url(#stage-arrow-{index})"/>
+            """
         shapes.append(f"""
-          <defs><linearGradient id="stage-{index}" x1="0" x2="1">
-            <stop offset="0%" stop-color="{color1}"/><stop offset="100%" stop-color="{color2}"/>
-          </linearGradient></defs>
+          <defs>
+            <linearGradient id="stage-{index}" x1="0" x2="1">
+              <stop offset="0%" stop-color="{color1}"/>
+              <stop offset="100%" stop-color="{color2}"/>
+            </linearGradient>
+            <marker id="stage-arrow-{index}" markerWidth="9" markerHeight="7"
+                    refX="7" refY="3.5" orient="auto" markerUnits="strokeWidth">
+              <path d="M0,0 L0,7 L9,3.5 z" fill="{heat_color}"/>
+            </marker>
+          </defs>
           <text x="{(x1+x2)/2}" y="35" text-anchor="middle" font-size="13"
                 font-weight="bold" fill="{heat_color}">{heat_text}</text>
           <polygon points="{x1},{center_y-r1} {x2},{center_y-r2} {x2},{center_y+r2} {x1},{center_y+r1}"
                    fill="url(#stage-{index})" stroke="black" stroke-width="2"/>
+          {arrow}
         """)
     labels = []
     for index, station in enumerate(result["stations"]):
@@ -412,10 +562,19 @@ def multiple_flow_svg(result):
             <tspan x="{x_positions[index]}" dy="15">A={station["A"]:.3f} m²</tspan>
           </text>
         """)
+    connectors = []
+    for index, station in enumerate(result["stations"][1:-1], start=1):
+        radius = max(18, math.sqrt(station["A"] / math.pi) * 180)
+        connectors.append(f"""
+          <rect x="{x_positions[index]-5}" y="{center_y-radius}" width="10"
+                height="{radius*2}" fill="{interpolate_color(station["T"]-273.15)}"
+                stroke="black" stroke-width="2"/>
+        """)
     return f"""
     <svg viewBox="0 0 700 490" role="img" aria-label="Three-stage flow visualization"
          style="width:100%;height:auto;background:{BG_COLOR};border:1px solid #999">
       {''.join(shapes)}
+      {''.join(connectors)}
       {''.join(labels)}
       <text x="350" y="480" text-anchor="middle" font-weight="bold" fill="{TEXT_COLOR}">
         Three-Stage Steady Flow System
@@ -482,7 +641,7 @@ if mode in ("Free Play", "Mission Mode"):
 
     if mode == "Mission Mode":
         if st.session_state["mission"] is None:
-            st.session_state["mission"] = create_mission()
+            st.session_state["mission"] = create_mission(gas, single_inputs)
         mission = st.session_state["mission"]
         st.subheader("Mission Mode")
         st.write(f"**Score: {st.session_state['mission_score']}**")
@@ -492,7 +651,7 @@ if mode in ("Free Play", "Mission Mode"):
         if mission is None:
             st.error("Could not generate a warning-free mission. Try again.")
             if st.button("Generate another mission"):
-                st.session_state["mission"] = create_mission()
+                st.session_state["mission"] = create_mission(gas, single_inputs)
                 st.rerun()
         else:
             tolerance = (
@@ -542,7 +701,7 @@ if mode in ("Free Play", "Mission Mode"):
                         f"🎉 Mission complete! Score: "
                         f"{st.session_state['mission_score']}"
                     )
-                    st.session_state["mission"] = create_mission()
+                    st.session_state["mission"] = create_mission(gas, single_inputs)
                     st.rerun()
 
         st.subheader("Calculated results")
@@ -561,7 +720,23 @@ if mode in ("Free Play", "Mission Mode"):
             f"Applied heat: **{result['q']/1000:.2f} kJ/kg**"
         )
         show_warnings(result["warnings"])
-        st.markdown(single_flow_svg(result), unsafe_allow_html=True)
+        svg = single_flow_svg(result)
+        profiles = [{
+            "x1": 90,
+            "x2": 610,
+            "r1": max(18, math.sqrt(result["A1"] / math.pi) * 180),
+            "r2": max(18, math.sqrt(result["A2"] / math.pi) * 180),
+            "v1": result["V1"],
+            "v2": result["V2"],
+        }]
+        show_animated_flow(
+            svg,
+            profiles,
+            particle_rate(
+                result["P1"], result["T1"], result["A1"], result["V1"]
+            ),
+            height=470,
+        )
 else:
     if st.sidebar.button("🎲 Randomize inputs", key="randomize_multiple"):
         for key, control in MULTIPLE_CONTROLS.items():
@@ -610,7 +785,25 @@ else:
         st.subheader("Calculated results")
         st.metric("Mass flow", f"{multiple_result['mass_flow']:.3f} kg/s")
         show_warnings(multiple_result["warnings"])
-        st.markdown(multiple_flow_svg(multiple_result), unsafe_allow_html=True)
+        svg = multiple_flow_svg(multiple_result)
+        x_positions = (80, 260, 440, 620)
+        profiles = []
+        for index, stage in enumerate(multiple_result["stages"]):
+            profiles.append({
+                "x1": x_positions[index] if index == 0 else x_positions[index] + 5,
+                "x2": x_positions[index + 1] - 5,
+                "r1": max(18, math.sqrt(stage["inlet"]["A"] / math.pi) * 180),
+                "r2": max(18, math.sqrt(stage["outlet"]["A"] / math.pi) * 180),
+                "v1": stage["inlet"]["V"],
+                "v2": stage["outlet"]["V"],
+            })
+        inlet = multiple_result["stations"][0]
+        show_animated_flow(
+            svg,
+            profiles,
+            particle_rate(inlet["P"], inlet["T"], inlet["A"], inlet["V"]),
+            height=490,
+        )
         station_rows = []
         for index, station in enumerate(multiple_result["stations"]):
             name = "Inlet" if index == 0 else (
