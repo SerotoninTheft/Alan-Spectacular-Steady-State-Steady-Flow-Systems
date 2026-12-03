@@ -470,7 +470,7 @@ def single_flow_svg(result):
         heat_label, heat_color = "ADIABATIC: q = 0", "#555555"
     heat_arrow = ""
     if heat != 0:
-        arrow_start, arrow_end = (60, 150) if heat > 0 else (150, 60)
+        arrow_start, arrow_end = (50, 130) if heat > 0 else (130, 50)
         heat_arrow = f"""
           <line x1="350" y1="{arrow_start}" x2="350" y2="{arrow_end}"
                 stroke="{heat_color}" stroke-width="4" marker-end="url(#heat-arrow)"/>
@@ -523,7 +523,7 @@ def multiple_flow_svg(result):
         heat_text = f"S{index + 1}: {heat:+.1f} kJ/kg" if heat else f"S{index + 1}: q = 0"
         arrow = ""
         if heat != 0:
-            arrow_start, arrow_end = (50, 80) if heat > 0 else (80, 50)
+            arrow_start, arrow_end = (40, 90) if heat > 0 else (90, 40)
             arrow = f"""
               <line x1="{(x1+x2)/2}" y1="{arrow_start}" x2="{(x1+x2)/2}"
                     y2="{arrow_end}" stroke="{heat_color}" stroke-width="3"
