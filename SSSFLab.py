@@ -523,7 +523,7 @@ def multiple_flow_svg(result):
         heat_text = f"S{index + 1}: {heat:+.1f} kJ/kg" if heat else f"S{index + 1}: q = 0"
         arrow = ""
         if heat != 0:
-            arrow_start, arrow_end = (40, 90) if heat > 0 else (90, 40)
+            arrow_start, arrow_end = (50, 100) if heat > 0 else (100, 50)
             arrow = f"""
               <line x1="{(x1+x2)/2}" y1="{arrow_start}" x2="{(x1+x2)/2}"
                     y2="{arrow_end}" stroke="{heat_color}" stroke-width="3"
